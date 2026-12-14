@@ -1,0 +1,58 @@
+name: viva-nethunter-kernel
+on: workflow_dispatch
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison flex libssl-dev libelf-dev python3 python-is-python3 cpio \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+
+      - name: Download clang r433403b
+        run: |
+          base=https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs
+          for ref in heads/android13-release heads/android12L-release heads/master-kernel-build-2021; do
+            if curl -fL "$base/$ref/clang-r433403b.tar.gz" -o clang.tar.gz; then break; fi
+          done
+          mkdir clang && tar -xzf clang.tar.gz -C clang
+          ./clang/bin/clang --version
+
+      - name: Get kernel source
+        run: git clone --depth=1 -b lineage-23.0 https://github.com/xiaomi-mt6781-devs/kernel_xiaomi_viva kernel
+
+      - name: Configure
+        run: |
+          export PATH="$PWD/clang/bin:$PATH"
+          mkdir -p kernel/out
+          cp stock_config.txt kernel/out/.config
+          cd kernel
+          for opt in CFG80211 MAC80211 WLAN USB_NET_DRIVERS \
+                     ATH_CARDS ATH9K_HTC CARL9170 \
+                     RT2X00 RT2800USB RT2800USB_RT53XX RT2800USB_RT55XX \
+                     RTL8187 BT_HCIBTUSB USB_ACM USB_SERIAL; do
+            ./scripts/config --file out/.config -e "$opt"
+          done
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+            CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_COMPAT=arm-linux-gnueabi- olddefconfig
+
+      - name: Build
+        run: |
+          export PATH="$PWD/clang/bin:$PATH"
+          cd kernel
+          make -j"$(nproc)" O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+            CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_COMPAT=arm-linux-gnueabi- Image.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: viva-kernel
+          path: |
+            kernel/out/arch/arm64/boot/Image.gz
+            kernel/out/.config
